@@ -9,6 +9,7 @@ import {
   useState,
 } from "react";
 import { formatCommandLineArguments, parseCommandLineArguments } from "@tinyide/core";
+import { normalizedProjectName } from "./project-creation";
 import type { ProjectScaffoldProgress, ProjectTypeProvider } from "@tinyide/plugin-api";
 import { ProjectCreateDialog } from "./ProjectCreateDialog";
 import { ProjectOpenDialog } from "./ProjectOpenDialog";
@@ -257,6 +258,7 @@ import {
   isDesktopHost,
   pasteSystemResourcesIntoWorkspace,
   pickWorkspaceDirectory,
+  PROJECT_PARENT_PICKER_ID,
   restoreDesktopWorkspaceHandle,
   openDesktopPanelWindow,
   reattachDesktopPanelWindow,
@@ -798,6 +800,12 @@ export function App() {
   const [projectCreateName, setProjectCreateName] = useState("");
   const [projectCreateLocation, setProjectCreateLocation] = useState("");
   const [projectCreateType, setProjectCreateType] = useState<string | undefined>(undefined);
+  const [projectCreateFolder, setProjectCreateFolder] = useState("");
+  // Handle da pasta-pai escolhida no diálogo (File System Access API). Quando
+  // o navegador expõe o caminho absoluto (desktop bridge), guardamos a string;
+  // quando só temos o handle, criamos a pasta direto por ele — o nome sozinho
+  // é relativo e o runtime rejeita caminho relativo.
+  const [projectCreateFolderHandle, setProjectCreateFolderHandle] = useState<BrowserDirectoryHandle>();
   const [projectCreateProgress, setProjectCreateProgress] = useState<ProjectScaffoldProgress>();
   const [recentProjects, setRecentProjects] = useState<readonly RecentProject[]>([]);
   const [projectOpenTarget, setProjectOpenTarget] = useState<Exclude<ProjectOpenTarget, "ask">>("current");
@@ -3596,6 +3604,30 @@ export function App() {
     }
   };
 
+  const pickProjectCreateFolder = async (): Promise<{ path?: string; handle?: BrowserDirectoryHandle } | undefined> => {
+    if (isDesktopHost()) {
+      // Etapa 1 (desktop): usa o gerenciador nativo do SO e guarda o caminho real retornado.
+      const desktop = window.tinyideDesktop;
+      if (!desktop?.pickDirectory) return undefined;
+      const descriptor = await desktop.pickDirectory();
+      return descriptor ? { path: descriptor.path } : undefined;
+    }
+    try {
+      if (!window.showDirectoryPicker) throw new Error("Este navegador não oferece seleção de pastas.");
+      const handle = await window.showDirectoryPicker({ id: PROJECT_PARENT_PICKER_ID, mode: "readwrite" });
+      if (!handle) return undefined;
+      // Tenta obter o caminho absoluto via bridge desktop (se disponível).
+      const hint = await workspaceRootHintForHandle(handle);
+      // O navegador não expõe o caminho absoluto por segurança; guardamos o
+      // handle para criar a pasta por ele mesmo — o nome sozinho é relativo e
+      // o runtime rejeita caminho relativo como pasta de destino.
+      return { ...(hint ? { path: hint } : {}), handle };
+    } catch {
+      // Seleção cancelada pelo usuário.
+      return undefined;
+    }
+  };
+
   const createProject = async () => {
     const target = projectOpenTarget;
     if (target === "current" && !confirmDiscardDirtyDocuments()) return;
@@ -3611,13 +3643,43 @@ export function App() {
     setProjectOpenBusy(true);
     setProjectCreateProgress(undefined);
     try {
-      const handle = await createProjectDirectory(
-        projectCreateName,
-        isDesktopHost()
-          ? workspaceRoot ?? recentProjects[0]?.path
-          : projectCreateLocation.trim() || workspaceRoot || recentProjects[0]?.path,
-        { claim: target === "current" },
-      );
+      // Escolhe o diretório-pai: handle, caminho ou heurística.
+      let selectedParent = projectCreateFolder.trim() || undefined;
+      let chosenHandle: BrowserDirectoryHandle | undefined = projectCreateFolderHandle;
+      if (!chosenHandle && !selectedParent) {
+        if (isDesktopHost() || window.showDirectoryPicker) {
+          try {
+            const pickerResult = await pickProjectCreateFolder();
+            if (!pickerResult) { reservedBrowserTab?.close(); return; }
+            if (pickerResult.handle) { chosenHandle = pickerResult.handle; setProjectCreateFolderHandle(chosenHandle); }
+            else if (pickerResult.path) { selectedParent = pickerResult.path; }
+          } catch (e) {
+            reservedBrowserTab?.close();
+            if ((e as { name?: unknown })?.name === "AbortError") return;
+            throw e;
+          }
+        } else {
+          selectedParent = projectCreateLocation.trim() || workspaceRoot || recentProjects[0]?.path;
+          if (!selectedParent) { reservedBrowserTab?.close(); return; }
+        }
+      }
+      if (!chosenHandle && !selectedParent) { reservedBrowserTab?.close(); return; }
+      let handle: BrowserDirectoryHandle;
+      if (chosenHandle) {
+        // Pasta-pai escolhida no diálogo com handle (web): cria direto por ele.
+        for await (const entry of chosenHandle.values()) {
+          if (entry.name.toLocaleLowerCase() === normalizedProjectName(projectCreateName).toLocaleLowerCase()) {
+            throw new Error(`Já existe um arquivo ou uma pasta chamada “${normalizedProjectName(projectCreateName)}” nesse local.`);
+          }
+        }
+        handle = await chosenHandle.getDirectoryHandle(normalizedProjectName(projectCreateName), { create: true });
+      } else {
+        handle = await createProjectDirectory(
+          projectCreateName,
+          selectedParent || undefined,
+          { claim: target === "current" },
+        );
+      }
       const opened = await openProjectInTarget(handle, undefined, reservedBrowserTab, target, false);
       if (opened && selectedProvider) {
         // O host fornece o caminho do workspace, que pode pertencer ao desktop ou runtime remoto.
@@ -3733,9 +3795,8 @@ export function App() {
   const openProjectCreateDialog = async (typeId?: string) => {
     await loadProjectOpeningState();
     setProjectCreateName("");
-    const currentRoot = workspaceRoot ?? recentProjects[0]?.path;
-    const normalizedRoot = currentRoot?.replace(/[\\/]+$/, "");
-    setProjectCreateLocation(normalizedRoot?.replace(/[\\/][^\\/]+$/, "") || "");
+    setProjectCreateFolder("");
+    setProjectCreateFolderHandle(undefined);
     setProjectCreateType(typeId);
     setProjectOpenDialog(false);
     setProjectCreateDialog(true);
@@ -8445,8 +8506,20 @@ export function App() {
         {projectCreateDialog ? (
           <ProjectCreateDialog
             name={projectCreateName}
-            location={projectCreateLocation}
-            locationEditable={!isDesktopHost() && Boolean(workspaceRoot ?? recentProjects[0]?.path)}
+            locationEditable={false}
+            location=""
+            folder={projectCreateFolder}
+            pickFolder={async () => {
+              const selected = await pickProjectCreateFolder();
+              if (!selected) return undefined;
+              // O handle fica no estado do App para a criação usá-lo diretamente;
+              // o texto é só o que o input mostra (caminho absoluto quando o host
+              // expõe, nome da pasta como último recurso).
+              setProjectCreateFolderHandle(selected.handle);
+              const display = selected.path ?? selected.handle?.name ?? "";
+              setProjectCreateFolder(display);
+              return display || undefined;
+            }}
             projectTypes={platform.capabilities.getAll("project.type")}
             selectedTypeId={projectCreateType}
             target={projectOpenTarget}
@@ -8455,7 +8528,7 @@ export function App() {
             busy={projectOpenBusy}
             progress={projectCreateProgress}
             onNameChange={setProjectCreateName}
-            onLocationChange={setProjectCreateLocation}
+            onLocationChange={() => undefined}
             onTargetChange={setProjectOpenTarget}
             onRememberChoiceChange={setRememberProjectOpenTarget}
             onCreate={() => invoke(createProject)}

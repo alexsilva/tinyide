@@ -1,12 +1,14 @@
 import { FolderPlus, Info, X } from "lucide-react";
 import type { ProjectOpenTarget } from "./project-history";
 import type { ProjectScaffoldProgress, ProjectTypeProvider } from "@tinyide/plugin-api";
-import { normalizedProjectName, projectNameError } from "./project-creation";
+import { projectNameError } from "./project-creation";
 
 export function ProjectCreateDialog({
   name,
   location,
   locationEditable,
+  folder,
+  pickFolder,
   target,
   rememberChoice,
   desktop,
@@ -24,6 +26,8 @@ export function ProjectCreateDialog({
   readonly name: string;
   readonly location: string;
   readonly locationEditable: boolean;
+  readonly folder?: string | undefined;
+  readonly pickFolder: () => Promise<string | undefined>;
   readonly target: Exclude<ProjectOpenTarget, "ask">;
   readonly rememberChoice: boolean;
   readonly desktop: boolean;
@@ -38,12 +42,15 @@ export function ProjectCreateDialog({
   readonly onCreate: () => void;
   readonly onClose: () => void;
 }) {
-  const normalizedName = normalizedProjectName(name);
   const validationError = projectNameError(name);
   const visibleError = name.length ? validationError : undefined;
   const locationError = locationEditable && !location.trim() ? "Informe a pasta de destino." : undefined;
   const newTargetLabel = desktop ? "Nova janela" : "Nova aba";
   const selectedType = projectTypes.find((type) => type.id === selectedTypeId);
+
+  // O erro de pasta deve aparecer sempre que nenhuma pasta for escolhida
+  const folderError = !folder?.trim() ? "Escolha onde o projeto será criado." : undefined;
+  const createDisabled = busy || Boolean(validationError) || Boolean(locationError) || Boolean(folderError);
 
   return (
     <div className="project-open-overlay" role="presentation" onMouseDown={(event) => {
@@ -52,7 +59,7 @@ export function ProjectCreateDialog({
       <section className="project-open-dialog project-create-dialog" role="dialog" aria-modal="true" aria-labelledby="project-create-title">
         <form onSubmit={(event) => {
           event.preventDefault();
-          if (!busy && !validationError && !locationError) onCreate();
+          if (!createDisabled) onCreate();
         }}>
           <header className="project-open-dialog__header">
             <div>
@@ -74,12 +81,8 @@ export function ProjectCreateDialog({
               disabled={busy}
               onChange={(event) => onNameChange(event.target.value)}
             />
-            <small id="project-create-name-help" className={visibleError ? "is-error" : undefined}>
-              {visibleError ?? (normalizedName
-                ? `A pasta “${normalizedName}” será criada dentro do local escolhido.`
-                : locationEditable
-                  ? "Informe a pasta onde o projeto será criado."
-                  : "Você escolherá a pasta-pai na próxima etapa.")}
+            <small id="project-create-name-help" className={visibleError ? "is-error" : undefined} role={visibleError ? "alert" : undefined}>
+              {visibleError ?? "Informe o nome da pasta do projeto."}
             </small>
           </label>
 
@@ -97,6 +100,36 @@ export function ProjectCreateDialog({
               </small>
             </label>
           ) : null}
+
+          <div className="project-create-dialog__location">
+            <span id="project-create-directory-label" className="project-create-dialog__location-title">Diretório do projeto</span>
+            <div className="project-create-dialog__folder-pick" title={folder?.trim()}>
+              <input
+                aria-labelledby="project-create-directory-label"
+                value={folder || ""}
+                readOnly
+                disabled={busy}
+                placeholder="Escolha uma pasta..."
+                aria-invalid={folderError ? true : undefined}
+              />
+              <button
+                type="button"
+                className="icon-button small project-create-dialog__folder-select"
+                title={folder ? "Alterar local" : "Escolher pasta..."}
+                aria-label={folder ? "Alterar local" : "Escolher pasta..."}
+                disabled={busy}
+                onClick={() => pickFolder()}
+              >
+                <FolderPlus size={15} />
+              </button>
+              <button className="button primary project-create-dialog__submit" type="submit" disabled={createDisabled}>
+                {busy ? "Criando..." : "Criar"}
+              </button>
+            </div>
+            {folderError ? (
+              <small className="project-create-dialog__error-note" role="alert">{folderError}</small>
+            ) : null}
+          </div>
 
           <div className="project-create-dialog__type-context">
             <span className="project-create-dialog__type-name">
@@ -126,12 +159,10 @@ export function ProjectCreateDialog({
 
           <div className="project-create-dialog__actions">
             <button className="button secondary" type="button" disabled={busy} onClick={onClose}>Cancelar</button>
-            <button className="button primary" type="submit" disabled={busy || Boolean(validationError) || Boolean(locationError)}>
-              <FolderPlus size={15} /> {busy ? "Criando..." : "Escolher local e criar"}
-            </button>
           </div>
         </form>
       </section>
     </div>
   );
 }
+

@@ -11,7 +11,7 @@ import {
   hiddenExplorerEntryCount,
   ignoredExplorerEntryCount,
 } from "../explorer";
-import { resourceIconFor } from "../runtime";
+import { resourceIconProviderFor } from "../runtime";
 
 const EXPLORER_VIRTUALIZE_THRESHOLD = 400;
 const EXPLORER_ROW_HEIGHT = 27;
@@ -276,8 +276,8 @@ export function EntryTree({
           return <div key="explorer-creation-entry">{creationRow}</div>;
         }
         const { entry } = item;
-        const contributedIcon = entry.kind === "file"
-          ? resourceIconFor({
+        const iconProvider = entry.kind === "file"
+          ? resourceIconProviderFor({
               kind: "file",
               name: entry.name,
               path: entry.path,
@@ -285,6 +285,23 @@ export function EntryTree({
               ...(workspaceRoot ? { workspaceRoot } : {}),
             })
           : undefined;
+        const contributedIcon = iconProvider?.provideIcon({
+          kind: "file",
+          name: entry.name,
+          path: entry.path,
+          ...(workspaceName !== "Sem workspace" ? { workspaceName } : {}),
+          ...(workspaceRoot ? { workspaceRoot } : {}),
+        });
+        const contributedIconElement = contributedIcon ? (
+          <span
+            className="resource-icon"
+            title={contributedIcon.title}
+            style={{
+              color: contributedIcon.foreground ?? "currentColor",
+              background: contributedIcon.background ?? "transparent",
+            }}
+          >{contributedIcon.label}</span>
+        ) : undefined;
         const decoration = resourceDecorations.get(entry.path);
         const childEmptyState = entry.kind === "directory" && expanded.has(entry.path)
           ? explorerDirectoryEmptyState(
@@ -394,23 +411,15 @@ export function EntryTree({
                   ? <WorkbenchIcon icon="folder-open" size={14} className="tree-entry__icon tree-entry__icon--directory" />
                   : <WorkbenchIcon icon="folder" size={14} className="tree-entry__icon tree-entry__icon--directory" />
               ) : (() => {
+                // Prioridade positiva permite ao plugin sobrescrever o ícone
+                // semântico do pack (ex.: JSX/TSX do React sobre o de Node.js).
+                if (contributedIconElement && (iconProvider?.priority ?? 0) > 0) return contributedIconElement;
                 const typedId = fileIconIdFor(entry.name);
                 if (typedId !== "file" && hasWorkbenchIcon(typedId)) {
                   return <WorkbenchIcon icon={typedId} size={14} className="tree-entry__icon tree-entry__icon--file" />;
                 }
-                if (contributedIcon) {
-                  return (
-                    <span
-                      className="resource-icon"
-                      title={contributedIcon.title}
-                      style={{
-                        color: contributedIcon.foreground ?? "currentColor",
-                        background: contributedIcon.background ?? "transparent",
-                      }}
-                    >{contributedIcon.label}</span>
-                  );
-                }
-                return <WorkbenchIcon icon="file" size={14} className="tree-entry__icon tree-entry__icon--file" />;
+                return contributedIconElement
+                  ?? <WorkbenchIcon icon="file" size={14} className="tree-entry__icon tree-entry__icon--file" />;
               })()}
               <span
                 className="tree-entry__name"

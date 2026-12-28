@@ -636,6 +636,8 @@ export interface ResourceIcon {
 
 export interface ResourceIconProvider {
   readonly id: string;
+  /** Maior prioridade vence; em caso de empate a ordem de registro é preservada. */
+  readonly priority?: number;
   provideIcon(resource: ResourceContext): ResourceIcon | undefined;
 }
 

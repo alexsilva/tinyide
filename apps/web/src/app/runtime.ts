@@ -147,11 +147,16 @@ export function scriptExecutionFor(document: OpenDocument | undefined): ScriptEx
     .find((provider) => provider.extensions.some((extension) => lowerName.endsWith(extension)));
 }
 
-export function resourceIconFor(resource: ResourceContext): ResourceIcon | undefined {
+export function resourceIconProviderFor(resource: ResourceContext): ResourceIconProvider | undefined {
   return platform.capabilities
     .getAll<ResourceIconProvider>("resource.icon")
-    .map((provider) => provider.provideIcon(resource))
-    .find((icon): icon is ResourceIcon => Boolean(icon));
+    .slice()
+    .sort((left, right) => (right.priority ?? 0) - (left.priority ?? 0))
+    .find((provider) => Boolean(provider.provideIcon(resource)));
+}
+
+export function resourceIconFor(resource: ResourceContext): ResourceIcon | undefined {
+  return resourceIconProviderFor(resource)?.provideIcon(resource);
 }
 
 export function resourceDecorationProviders(): readonly ResourceDecorationProvider[] {

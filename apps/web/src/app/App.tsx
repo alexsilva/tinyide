@@ -294,6 +294,8 @@ import {
   isWorkspaceScopeAbort,
   projectWindowUrl,
   requestedProjectReference,
+  runtimeFetch,
+  setActiveWorkspaceScope,
 } from "./project-session";
 import { clearHostWorkspacePointer, readHostWorkspacePointer } from "./host-pointer";
 import {
@@ -3680,20 +3682,63 @@ export function App() {
           { claim: target === "current" },
         );
       }
-      const opened = await openProjectInTarget(handle, undefined, reservedBrowserTab, target, false);
-      if (opened && selectedProvider) {
-        // O host fornece o caminho do workspace, que pode pertencer ao desktop ou runtime remoto.
-        const projectRoot = "desktopWorkspaceRoot" in handle
-          ? String(handle.desktopWorkspaceRoot)
-          : "runtimeWorkspaceRoot" in handle
-            ? String(handle.runtimeWorkspaceRoot)
-            : undefined;
-        setProjectCreateProgress({ message: "Preparando projeto " + selectedProvider.name + "..." });
-        await selectedProvider.scaffold(projectCreateName, projectRoot, {
-          onProgress: (progress) => setProjectCreateProgress(progress),
-        });
+      let scaffoldScope: string | undefined;
+      let previousScope: string | undefined;
+      try {
+        const opened = await openProjectInTarget(handle, undefined, reservedBrowserTab, target, false);
+        if (opened && selectedProvider) {
+          let projectRoot = "desktopWorkspaceRoot" in handle
+            ? String(handle.desktopWorkspaceRoot)
+            : "runtimeWorkspaceRoot" in handle
+              ? String(handle.runtimeWorkspaceRoot)
+              : undefined;
+          if (target === "current") {
+            // Com handle do navegador o caminho absoluto só existe no host:
+            // activateProject já abriu o escopo do novo projeto e /core-api/context
+            // devolve a raiz real escolhida pelo runtime.
+            const { workspaceRoot } = await readHostContext();
+            projectRoot = workspaceRoot;
+          } else if (isDesktopHost() && projectRoot) {
+            // Em "Nova janela" o escopo pertence à janela nova. Registramos o
+            // contexto no runtime e ancoramos esta janela nele só durante o
+            // scaffold para alcançar o backend do plugin.
+            const response = await runtimeFetch("/core-api/workspace", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                name: handle.name,
+                path: projectRoot,
+              }),
+            });
+            if (!response.ok) {
+              const payload = await response.json().catch(() => undefined) as { readonly error?: string } | undefined;
+              throw new Error(payload?.error ?? "Não foi possível acessar o novo projeto no host.");
+            }
+            const context = await response.json() as { workspaceRoot: string; scopeId: string };
+            projectRoot = context.workspaceRoot;
+            previousScope = activeWorkspaceScopeId();
+            setActiveWorkspaceScope(context.scopeId);
+            scaffoldScope = context.scopeId;
+          }
+          setProjectCreateProgress({ message: "Preparando projeto " + selectedProvider.name + "..." });
+          await selectedProvider.scaffold(projectCreateName, projectRoot, {
+            onProgress: (progress) => setProjectCreateProgress(progress),
+          });
+          if (target === "current" && projectRoot) {
+            // O scaffold grava arquivos depois de o Explorer ter lido a pasta vazia.
+            await refreshExplorer(
+              expanded,
+              isDesktopHost() ? handle : runtimeWorkspaceHandle(handle.name, projectRoot),
+            );
+          }
+        }
+        if (opened) setProjectCreateDialog(false);
+      } finally {
+        if (scaffoldScope) {
+          if (previousScope) setActiveWorkspaceScope(previousScope);
+          else clearActiveWorkspaceScope();
+        }
       }
-      if (opened) setProjectCreateDialog(false);
     } catch (cause) {
       reservedBrowserTab?.close();
       if ((cause as { readonly name?: unknown })?.name === "AbortError") return;
@@ -5370,9 +5415,12 @@ export function App() {
     setActiveDocumentId(document.id);
   };
 
-  const refreshExplorer = async (expandedPaths: ReadonlySet<string> = expanded) => {
-    if (!workspaceHandle) return;
-    const nextEntries = await listDirectory(workspaceHandle);
+  const refreshExplorer = async (
+    expandedPaths: ReadonlySet<string> = expanded,
+    handle: BrowserDirectoryHandle | undefined = workspaceHandle,
+  ) => {
+    if (!handle) return;
+    const nextEntries = await listDirectory(handle);
     setEntries(await hydrateExpandedEntries(nextEntries, expandedPaths));
   };
 

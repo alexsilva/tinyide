@@ -45,12 +45,14 @@ export function ProjectOpenDialog({
           <legend>Abrir em</legend>
           <label><input type="radio" name="project-open-target" checked={target === "current"} onChange={() => onTargetChange("current")} /> Tela atual</label>
           <label><input type="radio" name="project-open-target" checked={target === "new"} onChange={() => onTargetChange("new")} /> {newTargetLabel}</label>
-          <label className="project-open-target__remember"><input className="checkbox-sm" type="checkbox" checked={rememberChoice} onChange={(event) => onRememberChoiceChange(event.target.checked)} /> Usar esta opção como padrão</label>
+          <div className="project-open-target__actions">
+            <label className="project-open-target__remember"><input className="checkbox-sm" type="checkbox" checked={rememberChoice} onChange={(event) => onRememberChoiceChange(event.target.checked)} /> Usar esta opção como padrão</label>
+            <span className="project-open-target__divider" aria-hidden="true" />
+            <button className="icon-button small project-open-dialog__choose" type="button" title="Escolher outro projeto" aria-label="Escolher outro projeto" disabled={busy} onClick={onChooseProject}>
+              <WorkbenchIcon icon="folder-open" size={14} />
+            </button>
+          </div>
         </fieldset>
-
-        <button className="button primary project-open-dialog__choose" type="button" disabled={busy} onClick={onChooseProject}>
-          <WorkbenchIcon icon="folder-open" size={15} /> Escolher outro projeto
-        </button>
 
         <div className="project-open-recents__heading"><WorkbenchIcon icon="history" size={14} /><strong>Recentes</strong></div>
         <div className="project-open-recents" role="list">
